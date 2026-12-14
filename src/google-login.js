@@ -1,0 +1,210 @@
+import crypto from 'node:crypto';
+
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function decodeBase32(input) {
+  const normalized = input.toUpperCase().replace(/[\s=-]/g, '');
+  if (!normalized) {
+    throw new Error('TOTP secret is empty');
+  }
+
+  let bits = '';
+  for (const character of normalized) {
+    const value = BASE32_ALPHABET.indexOf(character);
+    if (value < 0) {
+      throw new Error('TOTP secret contains an invalid Base32 character');
+    }
+    bits += value.toString(2).padStart(5, '0');
+  }
+
+  const bytes = [];
+  for (let index = 0; index + 8 <= bits.length; index += 8) {
+    bytes.push(Number.parseInt(bits.slice(index, index + 8), 2));
+  }
+  return Buffer.from(bytes);
+}
+
+export function generateTotp(secret, timeMs = Date.now(), options = {}) {
+  const period = options.period || 30;
+  const digits = options.digits || 6;
+  const counter = Math.floor(timeMs / 1000 / period);
+  const buffer = Buffer.alloc(8);
+  buffer.writeBigUInt64BE(BigInt(counter));
+
+  const digest = crypto.createHmac('sha1', decodeBase32(secret)).update(buffer).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const binary =
+    ((digest[offset] & 0x7f) << 24) |
+    ((digest[offset + 1] & 0xff) << 16) |
+    ((digest[offset + 2] & 0xff) << 8) |
+    (digest[offset + 3] & 0xff);
+  return String(binary % 10 ** digits).padStart(digits, '0');
+}
+
+async function firstVisible(locators, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    for (const locator of locators) {
+      try {
+        const count = Math.min(await locator.count(), 5);
+        for (let index = 0; index < count; index += 1) {
+          const candidate = locator.nth(index);
+          if (await candidate.isVisible()) {
+            return candidate;
+          }
+        }
+      } catch {
+        // Page navigation can invalidate locators during sign-in.
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
+  return null;
+}
+
+async function clickNamedButton(page, patterns, timeoutMs) {
+  const locators = [];
+  for (const pattern of patterns) {
+    locators.push(page.getByRole('button', { name: pattern }));
+    locators.push(page.getByRole('link', { name: pattern }));
+  }
+  const button = await firstVisible(locators, timeoutMs);
+  if (!button) {
+    return false;
+  }
+  await button.click();
+  return true;
+}
+
+async function waitForTransition(page, predicate, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await predicate()) {
+      return true;
+    }
+    await page.waitForTimeout(250);
+  }
+  return false;
+}
+
+export async function looksLikeGoogleLogin(page) {
+  try {
+    const host = new URL(page.url()).hostname;
+    if (host === 'accounts.google.com' || host.endsWith('.accounts.google.com')) {
+      return true;
+    }
+  } catch {
+    // Continue with form-based detection for the local integration fixture.
+  }
+
+  const field = await firstVisible(
+    [
+      page.locator('input[type="email"]'),
+      page.locator('input[type="password"]'),
+      page.locator('input[name="totpPin"]'),
+      page.locator('input[autocomplete="one-time-code"]'),
+    ],
+    350,
+  );
+  return Boolean(field);
+}
+
+export async function performGoogleLogin(page, credentials, timeoutMs) {
+  const stepTimeout = Math.min(timeoutMs, 30_000);
+  const deadline = Date.now() + timeoutMs;
+
+  await clickNamedButton(page, [/Use another account/i, /使用其他账号/, /使用其他帳戶/], 1_000);
+
+  const emailField = await firstVisible(
+    [
+      page.locator('input[type="email"]'),
+      page.locator('input[name="identifier"]'),
+      page.getByRole('textbox', { name: /email|phone|电子邮件|電話|邮箱/i }),
+    ],
+    stepTimeout,
+  );
+  if (emailField) {
+    await emailField.fill(credentials.email);
+    if (!(await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], stepTimeout))) {
+      throw new Error('Google email was entered, but the Next button was not found');
+    }
+  }
+
+  const passwordField = await firstVisible(
+    [
+      page.locator('input[type="password"]'),
+      page.locator('input[name="Passwd"]'),
+      page.getByLabel(/password|密码|密碼/i),
+    ],
+    stepTimeout,
+  );
+  if (!passwordField) {
+    throw new Error('Google password field did not appear after entering the account');
+  }
+  await passwordField.fill(credentials.password);
+  if (!(await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], stepTimeout))) {
+    throw new Error('Google password was entered, but the Next button was not found');
+  }
+
+  while (Date.now() < deadline) {
+    await page.waitForTimeout(500);
+    if (!(await looksLikeGoogleLogin(page))) {
+      return;
+    }
+
+    const totpField = await firstVisible(
+      [
+        page.locator('input[name="totpPin"]'),
+        page.locator('input[autocomplete="one-time-code"]'),
+        page.locator('input[inputmode="numeric"]'),
+        page.getByRole('textbox', { name: /authenticator|verification code|验证码|驗證碼/i }),
+      ],
+      800,
+    );
+    if (totpField) {
+      const code = generateTotp(credentials.totpSecret);
+      await totpField.fill(code);
+      if (!(await clickNamedButton(page, [/^Next$/i, /^Verify$/i, /^下一步$/, /^验证$/, /^驗證$/], stepTimeout))) {
+        throw new Error('TOTP code was entered, but the verification button was not found');
+      }
+      const completed = await waitForTransition(page, () => looksLikeGoogleLogin(page).then((value) => !value), stepTimeout);
+      if (completed) {
+        return;
+      }
+      continue;
+    }
+
+    const authenticatorChosen = await clickNamedButton(
+      page,
+      [
+        /Google Authenticator/i,
+        /Authenticator app/i,
+        /verification code.*Authenticator/i,
+        /身份验证器|身份驗證器|动态口令|動態密碼/i,
+      ],
+      800,
+    );
+    if (authenticatorChosen) {
+      continue;
+    }
+
+    const alternateChosen = await clickNamedButton(
+      page,
+      [/Try another way/i, /Choose another option/i, /换一种方式|改用其他方式|選擇其他選項/i],
+      800,
+    );
+    if (alternateChosen) {
+      continue;
+    }
+
+    const captcha = await firstVisible(
+      [page.locator('iframe[title*="reCAPTCHA"]'), page.locator('input[name*="captcha" i]')],
+      300,
+    );
+    if (captcha) {
+      throw new Error('Google requested a CAPTCHA; manual completion is required');
+    }
+  }
+
+  throw new Error('Google automatic login did not complete before the timeout');
+}

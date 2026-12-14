@@ -1,0 +1,12 @@
+{
+  "agpanel_url": "https://your-panel-domain.example/gemini/agent-api",
+  "agpanel_sso": "YOUR_AGENT_SSO_TOKEN",
+  "bitbrowser_api": "http://127.0.0.1:54345",
+  "core_version": "148",
+  "worker_id": "mac-bitbrowser-unban",
+  "poll_interval_ms": 3000,
+  "action_timeout_sec": 60,
+  "login_timeout_sec": 180,
+  "cleanup_profile": true,
+  "artifacts_root": "./artifacts/worker"
+}

@@ -1,0 +1,20 @@
+{
+  "name": "antigravity-bitbrowser-automation",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Automate Antigravity access removal and appeal submission in BitBrowser.",
+  "scripts": {
+    "start": "node src/cli.js",
+    "worker": "node src/unban-worker.js",
+    "profiles": "node src/list-profiles.js",
+    "test": "node --test test/options.test.js",
+    "test:bitbrowser": "node test/bitbrowser.integration.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "playwright-core": "1.66.0"
+  }
+}

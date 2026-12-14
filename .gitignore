@@ -1,0 +1,8 @@
+node_modules/
+artifacts/*
+!artifacts/.gitkeep
+npm-debug.log*
+.env
+unban-worker.json
+*.local.json
+.DS_Store
