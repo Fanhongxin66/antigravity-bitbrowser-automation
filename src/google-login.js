@@ -201,55 +201,11 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
       }
     }
 
-    // 2. Email input
-    const emailField = await firstVisible(
-      [
-        page.locator('input[type="email"]'),
-        page.locator('input[name="identifier"]'),
-        page.getByRole('textbox', { name: /email|phone|电子邮件|電話|邮箱/i }),
-      ],
-      400,
-    );
-    if (emailField) {
-      if (await hasVisibleError(page, /Couldn.?t find your Google Account|找不到您的 Google 账号|找不到您的 Google 帳戶/i)) {
-        throw new Error('Google rejected the email address (account not found)');
-      }
-      if (emailSubmitCount >= 3) {
-        throw new Error('Google email step did not advance after multiple attempts');
-      }
-      emailSubmitCount += 1;
-      const beforeUrl = page.url();
-      await emailField.click({ timeout: 5_000 }).catch(() => {});
-      await emailField.fill('');
-      await emailField.fill(credentials.email);
-      const clicked = await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], 5_000);
-      if (!clicked) {
-        await emailField.press('Enter').catch(() => {});
-      }
-      const advanced = await waitForTransition(
-        page,
-        async () => {
-          if (page.url() !== beforeUrl) return true;
-          if (!(await emailField.isVisible().catch(() => false))) return true;
-          if (await hasVisibleError(page, /Couldn.?t find|Enter a valid|找不到|无效/i)) return true;
-          return false;
-        },
-        12_000,
-      );
-      if (!advanced && emailSubmitCount < 3) {
-        await page.reload({ waitUntil: 'domcontentloaded', timeout: stepTimeout }).catch(() => {});
-        await page.waitForTimeout(1_500);
-        continue;
-      }
-      await page.waitForTimeout(500);
-      continue;
-    }
-
-    // 3. Password input
+    // 2. Password input (check BEFORE email so #hiddenEmail on /challenge/pwd never blocks password entry)
     const passwordField = await firstVisible(
       [
-        page.locator('input[type="password"]'),
-        page.locator('input[name="Passwd"]'),
+        page.locator('input[type="password"]:not([aria-hidden="true"]):not([tabindex="-1"])'),
+        page.locator('input[name="Passwd"]:not([aria-hidden="true"]):not([tabindex="-1"])'),
         page.getByLabel(/password|密码|密碼/i),
       ],
       400,
@@ -263,9 +219,14 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
       }
       passwordSubmitCount += 1;
       const beforeUrl = page.url();
-      await passwordField.click({ timeout: 5_000 }).catch(() => {});
-      await passwordField.fill('');
-      await passwordField.fill(credentials.password);
+      try {
+        await passwordField.click({ timeout: 5_000 }).catch(() => {});
+        await passwordField.fill('', { timeout: 5_000 });
+        await passwordField.fill(credentials.password, { timeout: 5_000 });
+      } catch {
+        await page.waitForTimeout(500);
+        continue;
+      }
       const clicked = await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], 5_000);
       if (!clicked) {
         await passwordField.press('Enter').catch(() => {});
@@ -289,28 +250,33 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
       continue;
     }
 
-    // 4. TOTP verification code input
+    // 3. TOTP verification code input
     const totpField = await firstVisible(
       [
-        page.locator('input[name="totpPin"]'),
-        page.locator('input[id="totpPin"]'),
-        page.locator('input[autocomplete="one-time-code"]'),
-        page.locator('input[inputmode="numeric"]'),
+        page.locator('input[name="totpPin"]:not([aria-hidden="true"])'),
+        page.locator('input[id="totpPin"]:not([aria-hidden="true"])'),
+        page.locator('input[autocomplete="one-time-code"]:not([aria-hidden="true"])'),
+        page.locator('input[inputmode="numeric"]:not([aria-hidden="true"])'),
         page.getByRole('textbox', { name: /authenticator|verification code|enter code|验证码|驗證碼/i }),
       ],
-      500,
+      400,
     );
     if (totpField) {
-      let code = generateTotp(credentials.totpSecret);
+      const code = generateTotp(credentials.totpSecret);
       if (code === lastTotpCode && Date.now() - lastTotpAt < 15_000) {
-        // Wait for next 30s TOTP window if the same code was just submitted
         await page.waitForTimeout(1500);
         continue;
       }
-      await totpField.fill(code);
+      try {
+        await totpField.click({ timeout: 5_000 }).catch(() => {});
+        await totpField.fill(code, { timeout: 5_000 });
+      } catch {
+        await page.waitForTimeout(500);
+        continue;
+      }
       lastTotpCode = code;
       lastTotpAt = Date.now();
-      if (!(await clickNamedButton(page, [/^Next$/i, /^Verify$/i, /^下一步$/, /^验证$/, /^驗證$/], stepTimeout))) {
+      if (!(await clickNamedButton(page, [/^Next$/i, /^Verify$/i, /^下一步$/, /^验证$/, /^驗證$/], 5_000))) {
         await totpField.press('Enter').catch(() => {});
       }
       const completed = await waitForTransition(
@@ -321,6 +287,55 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
       if (completed) {
         return;
       }
+      continue;
+    }
+
+    // 4. Email input (strictly exclude #hiddenEmail and aria-hidden inputs)
+    const emailField = await firstVisible(
+      [
+        page.locator('input[type="email"]:not(#hiddenEmail):not([aria-hidden="true"]):not([tabindex="-1"])'),
+        page.locator('input[name="identifier"]:not(#hiddenEmail):not([aria-hidden="true"]):not([tabindex="-1"])'),
+        page.getByRole('textbox', { name: /email|phone|电子邮件|電話|邮箱/i }),
+      ],
+      400,
+    );
+    if (emailField) {
+      if (await hasVisibleError(page, /Couldn.?t find your Google Account|找不到您的 Google 账号|找不到您的 Google 帳戶/i)) {
+        throw new Error('Google rejected the email address (account not found)');
+      }
+      if (emailSubmitCount >= 3) {
+        throw new Error('Google email step did not advance after multiple attempts');
+      }
+      emailSubmitCount += 1;
+      const beforeUrl = page.url();
+      try {
+        await emailField.click({ timeout: 5_000 }).catch(() => {});
+        await emailField.fill('', { timeout: 5_000 });
+        await emailField.fill(credentials.email, { timeout: 5_000 });
+      } catch {
+        await page.waitForTimeout(500);
+        continue;
+      }
+      const clicked = await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], 5_000);
+      if (!clicked) {
+        await emailField.press('Enter').catch(() => {});
+      }
+      const advanced = await waitForTransition(
+        page,
+        async () => {
+          if (page.url() !== beforeUrl) return true;
+          if (!(await emailField.isVisible().catch(() => false))) return true;
+          if (await hasVisibleError(page, /Couldn.?t find|Enter a valid|找不到|无效/i)) return true;
+          return false;
+        },
+        12_000,
+      );
+      if (!advanced && emailSubmitCount < 3) {
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: stepTimeout }).catch(() => {});
+        await page.waitForTimeout(1_500);
+        continue;
+      }
+      await page.waitForTimeout(500);
       continue;
     }
 
