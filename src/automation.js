@@ -49,13 +49,17 @@ const LABELS = {
     /已刪除.*存取權/i,
   ],
   appealSuccess: [
-    /appeal (was |has been )?submitted/i,
-    /appeal.*received/i,
+    /Your appeal has been approved/i,
+    /appeal has been approved/i,
+    /申诉已通过/i,
+    /申訴已通過/i,
+  ],
+  appealUnderReview: [
+    /Your appeal is under review/i,
     /appeal is under review/i,
-    /thank you/i,
-    /申诉.*已提交/i,
-    /已收到.*申诉/i,
-    /申訴.*已提交/i,
+    /We will review your request and get back to you/i,
+    /申诉正在审核/i,
+    /申訴正在審核/i,
   ],
 };
 
@@ -472,19 +476,34 @@ async function verifyRemoval(page, removeButton, timeoutMs) {
   return false;
 }
 
+async function matchVisibleText(page, patterns) {
+  for (const pattern of patterns) {
+    try {
+      const match = page.getByText(pattern).first();
+      if (await match.isVisible()) {
+        return (await match.innerText().catch(() => '')).replace(/\s+/g, ' ').trim();
+      }
+    } catch {
+      // Ignore transient DOM detachment
+    }
+  }
+  return '';
+}
+
 async function verifyAppeal(page, submitButton, previousUrl, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    const success = await findControl(page, LABELS.appealSuccess, ['status', 'alert', 'heading'], 350);
-    if (success) {
-      return true;
+    const approvedText = await matchVisibleText(page, LABELS.appealSuccess);
+    if (approvedText) {
+      return { approved: true, underReview: false, message: approvedText };
     }
-    if (safeUrl(page.url()) !== safeUrl(previousUrl)) {
-      return true;
+    const reviewText = await matchVisibleText(page, LABELS.appealUnderReview);
+    if (reviewText) {
+      return { approved: false, underReview: true, message: reviewText };
     }
     await page.waitForTimeout(300);
   }
-  return false;
+  return { approved: false, underReview: false, message: '' };
 }
 
 export async function runAutomation(options) {
@@ -750,6 +769,21 @@ export async function runAutomation(options) {
       return summary;
     }
 
+    const alreadyApproved = await matchVisibleText(page, LABELS.appealSuccess);
+    if (alreadyApproved) {
+      summary.appeal.submitted = true;
+      summary.appeal.message = alreadyApproved;
+      summary.status = 'completed';
+      await progress('解封成功（已通过）');
+      await record('appeal_approved', { executed: true, alreadyApproved: true, url: safeUrl(page.url()) });
+      summary.artifacts.summary = await writeSummary(options.artifactsDir, summary);
+      return summary;
+    }
+    const alreadyReview = await matchVisibleText(page, LABELS.appealUnderReview);
+    if (alreadyReview) {
+      throw new Error(`申诉未通过（进入人工审核）：${alreadyReview}`);
+    }
+
     let agreement = await findControl(
       page,
       LABELS.agreement,
@@ -786,18 +820,18 @@ export async function runAutomation(options) {
 
       const previousUrl = page.url();
       await submitAppeal.click();
-      if (!(await verifyAppeal(page, submitAppeal, previousUrl, options.actionTimeoutMs))) {
-        throw new Error('Submit Appeal was clicked, but submission success was not observed');
+      const appealResult = await verifyAppeal(page, submitAppeal, previousUrl, options.actionTimeoutMs);
+      if (appealResult.underReview) {
+        throw new Error(`申诉未通过（进入人工审核）：${appealResult.message}`);
+      }
+      if (!appealResult.approved) {
+        throw new Error('Submit Appeal was clicked, but "Your appeal has been approved!" was not observed');
       }
       summary.appeal.submitted = true;
-      summary.appeal.message = await page
-        .locator('body')
-        .innerText()
-        .then((text) => text.replace(/\s+/g, ' ').trim().slice(0, 260))
-        .catch(() => 'Appeal submitted');
+      summary.appeal.message = appealResult.message || 'Your appeal has been approved!';
       summary.status = 'completed';
-      await progress('解封申诉已提交');
-      await record('appeal_submitted', { executed: true, url: safeUrl(page.url()) });
+      await progress('解封成功（申诉已通过）');
+      await record('appeal_submitted', { executed: true, approved: true, url: safeUrl(page.url()) });
       await capture(page, 'appeal-submitted');
     }
 
