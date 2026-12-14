@@ -219,12 +219,14 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
       }
       emailSubmitCount += 1;
       const beforeUrl = page.url();
+      await emailField.click({ timeout: 5_000 }).catch(() => {});
+      await emailField.fill('');
       await emailField.fill(credentials.email);
       const clicked = await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], 5_000);
       if (!clicked) {
         await emailField.press('Enter').catch(() => {});
       }
-      await waitForTransition(
+      const advanced = await waitForTransition(
         page,
         async () => {
           if (page.url() !== beforeUrl) return true;
@@ -232,8 +234,13 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
           if (await hasVisibleError(page, /Couldn.?t find|Enter a valid|找不到|无效/i)) return true;
           return false;
         },
-        15_000,
+        12_000,
       );
+      if (!advanced && emailSubmitCount < 3) {
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: stepTimeout }).catch(() => {});
+        await page.waitForTimeout(1_500);
+        continue;
+      }
       await page.waitForTimeout(500);
       continue;
     }
@@ -256,12 +263,14 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
       }
       passwordSubmitCount += 1;
       const beforeUrl = page.url();
+      await passwordField.click({ timeout: 5_000 }).catch(() => {});
+      await passwordField.fill('');
       await passwordField.fill(credentials.password);
       const clicked = await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], 5_000);
       if (!clicked) {
         await passwordField.press('Enter').catch(() => {});
       }
-      await waitForTransition(
+      const advanced = await waitForTransition(
         page,
         async () => {
           if (page.url() !== beforeUrl) return true;
@@ -269,8 +278,13 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
           if (await hasVisibleError(page, /Wrong password|密码错误|密碼錯誤|Try again/i)) return true;
           return false;
         },
-        18_000,
+        15_000,
       );
+      if (!advanced && passwordSubmitCount < 3) {
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: stepTimeout }).catch(() => {});
+        await page.waitForTimeout(1_500);
+        continue;
+      }
       await page.waitForTimeout(600);
       continue;
     }
