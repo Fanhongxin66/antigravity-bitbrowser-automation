@@ -17,16 +17,17 @@ const LABELS = {
     /撤销所有访问权限/,
   ],
   confirmRemoval: [
-    /^Remove all access$/i,
+    /^Confirm$/i,
+    /^确认$/,
+    /^確認$/,
     /^Remove$/i,
+    /^Remove all access$/i,
     /^Delete all$/i,
     /^Delete$/i,
-    /^Confirm$/i,
     /^Continue$/i,
     /^移除$/,
     /^删除$/,
     /^撤销$/,
-    /^确认$/,
     /^继续$/,
   ],
   agreement: [
@@ -633,19 +634,30 @@ export async function runAutomation(options) {
           continue;
         }
 
-        const dialog = page.getByRole('dialog');
-        const visibleDialog = await firstVisible([dialog], 2_000);
+        const visibleDialog = await firstVisible(
+          [page.getByRole('alertdialog'), page.getByRole('dialog')],
+          3_000,
+        );
+        let confirmButton = null;
         if (visibleDialog) {
-          const confirmButton = await findControl(
+          confirmButton = await findRoleControl(
             page,
             LABELS.confirmRemoval,
             ['button'],
-            options.actionTimeoutMs,
+            Math.min(options.actionTimeoutMs, 8_000),
             visibleDialog,
           );
-          if (!confirmButton) {
-            throw new Error('Removal confirmation dialog opened, but its confirm button was not found');
-          }
+        }
+        if (!confirmButton) {
+          confirmButton = await findRoleControl(
+            page,
+            [/^Confirm$/i, /^确认$/, /^確認$/],
+            ['button'],
+            2_500,
+          );
+        }
+        if (confirmButton) {
+          await confirmButton.scrollIntoViewIfNeeded().catch(() => {});
           await confirmButton.click();
           await page.waitForTimeout(800);
           if (isLoginPage(page.url())) {
