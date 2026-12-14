@@ -148,11 +148,24 @@ async function clickAuthenticatorOption(page, timeoutMs) {
   }
 }
 
+async function hasVisibleError(page, pattern) {
+  const errEl = await firstVisible(
+    [
+      page.locator('[aria-live="assertive"], [role="alert"], .o6cuMc, .OyEIQ').filter({ hasText: pattern }),
+      page.getByText(pattern),
+    ],
+    200,
+  );
+  return Boolean(errEl);
+}
+
 export async function performGoogleLogin(page, credentials, timeoutMs) {
   const stepTimeout = Math.min(timeoutMs, 30_000);
   const deadline = Date.now() + timeoutMs;
   let lastTotpCode = '';
   let lastTotpAt = 0;
+  let emailSubmitCount = 0;
+  let passwordSubmitCount = 0;
 
   while (Date.now() < deadline) {
     if (!(await looksLikeGoogleLogin(page))) {
@@ -172,8 +185,8 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
         250,
       );
       if (emailTile) {
-        await emailTile.click();
-        await page.waitForTimeout(600);
+        await emailTile.click({ timeout: 5_000 }).catch(() => {});
+        await page.waitForTimeout(1_000);
         continue;
       }
 
@@ -183,7 +196,7 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
         250,
       );
       if (useAnother) {
-        await page.waitForTimeout(500);
+        await page.waitForTimeout(800);
         continue;
       }
     }
@@ -198,12 +211,30 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
       400,
     );
     if (emailField) {
+      if (await hasVisibleError(page, /Couldn.?t find your Google Account|找不到您的 Google 账号|找不到您的 Google 帳戶/i)) {
+        throw new Error('Google rejected the email address (account not found)');
+      }
+      if (emailSubmitCount >= 3) {
+        throw new Error('Google email step did not advance after multiple attempts');
+      }
+      emailSubmitCount += 1;
+      const beforeUrl = page.url();
       await emailField.fill(credentials.email);
-      const clicked = await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], 4_000);
+      const clicked = await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], 5_000);
       if (!clicked) {
         await emailField.press('Enter').catch(() => {});
       }
-      await page.waitForTimeout(1_000);
+      await waitForTransition(
+        page,
+        async () => {
+          if (page.url() !== beforeUrl) return true;
+          if (!(await emailField.isVisible().catch(() => false))) return true;
+          if (await hasVisibleError(page, /Couldn.?t find|Enter a valid|找不到|无效/i)) return true;
+          return false;
+        },
+        15_000,
+      );
+      await page.waitForTimeout(500);
       continue;
     }
 
@@ -217,12 +248,30 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
       400,
     );
     if (passwordField) {
+      if (await hasVisibleError(page, /Wrong password|密码错误|密碼錯誤|Try again or click Forgot password/i)) {
+        throw new Error('Google rejected the password (Wrong password)');
+      }
+      if (passwordSubmitCount >= 3) {
+        throw new Error('Google password step did not advance after multiple attempts');
+      }
+      passwordSubmitCount += 1;
+      const beforeUrl = page.url();
       await passwordField.fill(credentials.password);
-      const clicked = await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], 4_000);
+      const clicked = await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], 5_000);
       if (!clicked) {
         await passwordField.press('Enter').catch(() => {});
       }
-      await page.waitForTimeout(1_000);
+      await waitForTransition(
+        page,
+        async () => {
+          if (page.url() !== beforeUrl) return true;
+          if (!(await passwordField.isVisible().catch(() => false))) return true;
+          if (await hasVisibleError(page, /Wrong password|密码错误|密碼錯誤|Try again/i)) return true;
+          return false;
+        },
+        18_000,
+      );
+      await page.waitForTimeout(600);
       continue;
     }
 
