@@ -418,14 +418,54 @@ async function hasVisibleRemovalToast(page) {
   return Boolean(control);
 }
 
+async function tryClickConfirmButton(page) {
+  const candidates = [
+    page.locator('[role="dialog"] button, [role="alertdialog"] button').filter({
+      hasText: /^\s*(Confirm|确认|確認|Remove|Remove all access|移除|删除|撤销)\s*$/i,
+    }),
+    page.locator('button[jsname="czYADc"]'),
+    page.getByRole('button', { name: /^(Confirm|确认|確認)$/i }),
+  ];
+  const btn = await firstVisible(candidates, 300);
+  if (!btn) {
+    return false;
+  }
+  try {
+    await btn.scrollIntoViewIfNeeded().catch(() => {});
+    await btn.click({ timeout: 4_000 });
+    return true;
+  } catch {
+    try {
+      await btn.click({ force: true, timeout: 3_000 });
+      return true;
+    } catch {
+      try {
+        await btn.evaluate((el) => el.click());
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }
+}
+
 async function verifyRemoval(page, removeButton, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
+  let lastConfirmClickAt = 0;
   while (Date.now() < deadline) {
     if (isLoginPage(page.url())) {
       return false;
     }
     if (await hasVisibleRemovalToast(page)) {
       return true;
+    }
+    if (Date.now() - lastConfirmClickAt > 1_500) {
+      const clickedConfirm = await tryClickConfirmButton(page);
+      if (clickedConfirm) {
+        lastConfirmClickAt = Date.now();
+        await page.waitForTimeout(600);
+        continue;
+      }
     }
     await page.waitForTimeout(300);
   }
