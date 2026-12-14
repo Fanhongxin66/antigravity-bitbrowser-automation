@@ -37,9 +37,12 @@ const LABELS = {
   ],
   submitAppeal: [/^Submit Appeal$/i, /^Submit appeal$/i, /提交申诉/, /提交申訴/],
   removalSuccess: [
+    /no longer has access to your Google Account/i,
+    /no longer has access/i,
     /access (was )?removed/i,
     /connection (was )?removed/i,
-    /no longer has access/i,
+    /不再有权访问/i,
+    /不再擁有.*存取權/i,
     /已移除.*访问权限/i,
     /已撤销.*访问权限/i,
     /已刪除.*存取權/i,
@@ -399,18 +402,28 @@ async function writeSummary(artifactsDir, summary) {
   return summaryPath;
 }
 
-async function verifyRemoval(page, removeButton, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const success = await findControl(page, LABELS.removalSuccess, ['status', 'alert', 'heading'], 350);
-    if (success) {
-      return true;
-    }
+async function hasVisibleRemovalToast(page) {
+  for (const pattern of LABELS.removalSuccess) {
     try {
-      if (!(await removeButton.isVisible())) {
+      const match = page.getByText(pattern).first();
+      if (await match.isVisible()) {
         return true;
       }
     } catch {
+      // Ignore transient DOM detachment
+    }
+  }
+  const control = await findControl(page, LABELS.removalSuccess, ['status', 'alert', 'heading'], 250);
+  return Boolean(control);
+}
+
+async function verifyRemoval(page, removeButton, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (isLoginPage(page.url())) {
+      return false;
+    }
+    if (await hasVisibleRemovalToast(page)) {
       return true;
     }
     await page.waitForTimeout(300);
@@ -587,35 +600,78 @@ export async function runAutomation(options) {
       await record('remove_access_ready', { executed: false });
       await capture(page, 'remove-access-ready');
     } else {
-      await removeButton.click();
-      await page.waitForTimeout(800);
-      if (isLoginPage(page.url())) {
-        await progress('撤销授权触发二次验证，自动完成 2FA');
-        await waitForLogin(page, {
-          timeoutMs: options.loginTimeoutMs,
-          stopAtLogin: options.stopAtLogin,
-          record,
-          credentials: options.credentials,
-        });
-        await waitForSettledPage(page, options.actionTimeoutMs);
-      }
-      const dialog = page.getByRole('dialog');
-      const visibleDialog = await firstVisible([dialog], 1_500);
-      if (visibleDialog) {
-        const confirmButton = await findControl(
-          page,
-          LABELS.confirmRemoval,
-          ['button'],
-          options.actionTimeoutMs,
-          visibleDialog,
-        );
-        if (!confirmButton) {
-          throw new Error('Removal confirmation dialog opened, but its confirm button was not found');
+      let removed = false;
+      for (let attempt = 0; attempt < 2 && !removed; attempt += 1) {
+        const activeRemoveBtn =
+          attempt === 0
+            ? removeButton
+            : await findControl(page, LABELS.removeAll, ['button', 'link'], options.actionTimeoutMs);
+        if (!activeRemoveBtn) {
+          if (await hasVisibleRemovalToast(page)) {
+            removed = true;
+            break;
+          }
+          throw new Error('Could not find Remove all access button after re-authentication');
         }
-        await confirmButton.click();
+        await activeRemoveBtn.scrollIntoViewIfNeeded().catch(() => {});
+        await activeRemoveBtn.click();
+        await page.waitForTimeout(800);
+
+        if (isLoginPage(page.url())) {
+          await progress('撤销授权触发二次验证，自动完成 2FA');
+          await waitForLogin(page, {
+            timeoutMs: options.loginTimeoutMs,
+            stopAtLogin: options.stopAtLogin,
+            record,
+            credentials: options.credentials,
+          });
+          await waitForSettledPage(page, options.actionTimeoutMs);
+          if (await verifyRemoval(page, activeRemoveBtn, 4_000)) {
+            removed = true;
+            break;
+          }
+          continue;
+        }
+
+        const dialog = page.getByRole('dialog');
+        const visibleDialog = await firstVisible([dialog], 2_000);
+        if (visibleDialog) {
+          const confirmButton = await findControl(
+            page,
+            LABELS.confirmRemoval,
+            ['button'],
+            options.actionTimeoutMs,
+            visibleDialog,
+          );
+          if (!confirmButton) {
+            throw new Error('Removal confirmation dialog opened, but its confirm button was not found');
+          }
+          await confirmButton.click();
+          await page.waitForTimeout(800);
+          if (isLoginPage(page.url())) {
+            await progress('确认撤销触发二次验证，自动完成 2FA');
+            await waitForLogin(page, {
+              timeoutMs: options.loginTimeoutMs,
+              stopAtLogin: options.stopAtLogin,
+              record,
+              credentials: options.credentials,
+            });
+            await waitForSettledPage(page, options.actionTimeoutMs);
+            if (await verifyRemoval(page, activeRemoveBtn, 4_000)) {
+              removed = true;
+              break;
+            }
+            continue;
+          }
+        }
+
+        if (await verifyRemoval(page, activeRemoveBtn, options.actionTimeoutMs)) {
+          removed = true;
+          break;
+        }
       }
-      if (!(await verifyRemoval(page, removeButton, options.actionTimeoutMs))) {
-        throw new Error('Remove all access was clicked, but removal success was not observed');
+      if (!removed) {
+        throw new Error('Remove all access was clicked, but "no longer has access" confirmation toast was not observed');
       }
       summary.linkedApps.accessRemoved = true;
       await record('access_removed', { executed: true });
