@@ -312,7 +312,6 @@ async function dismissOptionalInterstitials(page, timeoutMs, record) {
     const isSelfieOrPrompt =
       pathname.includes('/verification/selfie') ||
       pathname.includes('/interstitials/') ||
-      pathname.includes('/signin/v2/challenge/selection') ||
       pathname.includes('/gds/');
     if (!isSelfieOrPrompt) {
       return attempt > 0;
@@ -589,7 +588,17 @@ export async function runAutomation(options) {
       await capture(page, 'remove-access-ready');
     } else {
       await removeButton.click();
-      await page.waitForTimeout(500);
+      await page.waitForTimeout(800);
+      if (isLoginPage(page.url())) {
+        await progress('撤销授权触发二次验证，自动完成 2FA');
+        await waitForLogin(page, {
+          timeoutMs: options.loginTimeoutMs,
+          stopAtLogin: options.stopAtLogin,
+          record,
+          credentials: options.credentials,
+        });
+        await waitForSettledPage(page, options.actionTimeoutMs);
+      }
       const dialog = page.getByRole('dialog');
       const visibleDialog = await firstVisible([dialog], 1_500);
       if (visibleDialog) {

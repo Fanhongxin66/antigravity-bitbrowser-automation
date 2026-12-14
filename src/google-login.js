@@ -109,101 +109,161 @@ export async function looksLikeGoogleLogin(page) {
   return Boolean(field);
 }
 
+async function clickAuthenticatorOption(page, timeoutMs) {
+  const pattern = /Google Authenticator|Authenticator app|verification code.*Authenticator|身份验证器|身份驗證器|动态口令|動態密碼/i;
+  const locators = [
+    page.locator('[data-challengetype="6"]'),
+    page.getByRole('link', { name: pattern }),
+    page.getByRole('button', { name: pattern }),
+    page.locator('li, [role="listitem"], div[tabindex], div[data-challengetype]').filter({ hasText: pattern }),
+    page.getByText(pattern),
+  ];
+  const option = await firstVisible(locators, timeoutMs);
+  if (!option) {
+    return false;
+  }
+  await option.click();
+  return true;
+}
+
 export async function performGoogleLogin(page, credentials, timeoutMs) {
   const stepTimeout = Math.min(timeoutMs, 30_000);
   const deadline = Date.now() + timeoutMs;
-
-  await clickNamedButton(page, [/Use another account/i, /使用其他账号/, /使用其他帳戶/], 1_000);
-
-  const emailField = await firstVisible(
-    [
-      page.locator('input[type="email"]'),
-      page.locator('input[name="identifier"]'),
-      page.getByRole('textbox', { name: /email|phone|电子邮件|電話|邮箱/i }),
-    ],
-    stepTimeout,
-  );
-  if (emailField) {
-    await emailField.fill(credentials.email);
-    if (!(await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], stepTimeout))) {
-      throw new Error('Google email was entered, but the Next button was not found');
-    }
-  }
-
-  const passwordField = await firstVisible(
-    [
-      page.locator('input[type="password"]'),
-      page.locator('input[name="Passwd"]'),
-      page.getByLabel(/password|密码|密碼/i),
-    ],
-    stepTimeout,
-  );
-  if (!passwordField) {
-    throw new Error('Google password field did not appear after entering the account');
-  }
-  await passwordField.fill(credentials.password);
-  if (!(await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], stepTimeout))) {
-    throw new Error('Google password was entered, but the Next button was not found');
-  }
+  let lastTotpCode = '';
+  let lastTotpAt = 0;
 
   while (Date.now() < deadline) {
-    await page.waitForTimeout(500);
     if (!(await looksLikeGoogleLogin(page))) {
       return;
     }
 
+    // 1. Account chooser only (never click the email pill on a 2FA challenge page)
+    let isAccountChooser = false;
+    try {
+      isAccountChooser = new URL(page.url()).pathname.includes('accountchooser');
+    } catch {
+      isAccountChooser = false;
+    }
+    if (isAccountChooser) {
+      const emailTile = await firstVisible(
+        [page.locator(`[data-identifier="${credentials.email.replaceAll('"', '\\"')}"]`)],
+        250,
+      );
+      if (emailTile) {
+        await emailTile.click();
+        await page.waitForTimeout(600);
+        continue;
+      }
+
+      const useAnother = await clickNamedButton(
+        page,
+        [/Use another account/i, /使用其他账号/, /使用其他帳戶/],
+        250,
+      );
+      if (useAnother) {
+        await page.waitForTimeout(500);
+        continue;
+      }
+    }
+
+    // 2. Email input
+    const emailField = await firstVisible(
+      [
+        page.locator('input[type="email"]'),
+        page.locator('input[name="identifier"]'),
+        page.getByRole('textbox', { name: /email|phone|电子邮件|電話|邮箱/i }),
+      ],
+      400,
+    );
+    if (emailField) {
+      await emailField.fill(credentials.email);
+      if (!(await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], stepTimeout))) {
+        throw new Error('Google email was entered, but the Next button was not found');
+      }
+      await page.waitForTimeout(800);
+      continue;
+    }
+
+    // 3. Password input
+    const passwordField = await firstVisible(
+      [
+        page.locator('input[type="password"]'),
+        page.locator('input[name="Passwd"]'),
+        page.getByLabel(/password|密码|密碼/i),
+      ],
+      400,
+    );
+    if (passwordField) {
+      await passwordField.fill(credentials.password);
+      if (!(await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], stepTimeout))) {
+        throw new Error('Google password was entered, but the Next button was not found');
+      }
+      await page.waitForTimeout(800);
+      continue;
+    }
+
+    // 4. TOTP verification code input
     const totpField = await firstVisible(
       [
         page.locator('input[name="totpPin"]'),
+        page.locator('input[id="totpPin"]'),
         page.locator('input[autocomplete="one-time-code"]'),
         page.locator('input[inputmode="numeric"]'),
-        page.getByRole('textbox', { name: /authenticator|verification code|验证码|驗證碼/i }),
+        page.getByRole('textbox', { name: /authenticator|verification code|enter code|验证码|驗證碼/i }),
       ],
-      800,
+      500,
     );
     if (totpField) {
-      const code = generateTotp(credentials.totpSecret);
-      await totpField.fill(code);
-      if (!(await clickNamedButton(page, [/^Next$/i, /^Verify$/i, /^下一步$/, /^验证$/, /^驗證$/], stepTimeout))) {
-        throw new Error('TOTP code was entered, but the verification button was not found');
+      let code = generateTotp(credentials.totpSecret);
+      if (code === lastTotpCode && Date.now() - lastTotpAt < 15_000) {
+        // Wait for next 30s TOTP window if the same code was just submitted
+        await page.waitForTimeout(1500);
+        continue;
       }
-      const completed = await waitForTransition(page, () => looksLikeGoogleLogin(page).then((value) => !value), stepTimeout);
+      await totpField.fill(code);
+      lastTotpCode = code;
+      lastTotpAt = Date.now();
+      if (!(await clickNamedButton(page, [/^Next$/i, /^Verify$/i, /^下一步$/, /^验证$/, /^驗證$/], stepTimeout))) {
+        await totpField.press('Enter').catch(() => {});
+      }
+      const completed = await waitForTransition(
+        page,
+        () => looksLikeGoogleLogin(page).then((value) => !value),
+        Math.min(stepTimeout, 12_000),
+      );
       if (completed) {
         return;
       }
       continue;
     }
 
-    const authenticatorChosen = await clickNamedButton(
-      page,
-      [
-        /Google Authenticator/i,
-        /Authenticator app/i,
-        /verification code.*Authenticator/i,
-        /身份验证器|身份驗證器|动态口令|動態密碼/i,
-      ],
-      800,
-    );
-    if (authenticatorChosen) {
+    // 5. 2-Step Verification chooser ("Get a verification code from the Google Authenticator app")
+    if (await clickAuthenticatorOption(page, 600)) {
+      await page.waitForTimeout(800);
       continue;
     }
 
+    // 6. Fallback to "Try another way" to reveal Authenticator option
     const alternateChosen = await clickNamedButton(
       page,
       [/Try another way/i, /Choose another option/i, /换一种方式|改用其他方式|選擇其他選項/i],
-      800,
+      500,
     );
     if (alternateChosen) {
+      await page.waitForTimeout(800);
       continue;
     }
 
+    // 7. CAPTCHA check
     const captcha = await firstVisible(
       [page.locator('iframe[title*="reCAPTCHA"]'), page.locator('input[name*="captcha" i]')],
-      300,
+      250,
     );
     if (captcha) {
       throw new Error('Google requested a CAPTCHA; manual completion is required');
     }
+
+    await page.waitForTimeout(500);
   }
 
   throw new Error('Google automatic login did not complete before the timeout');
