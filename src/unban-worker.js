@@ -163,7 +163,8 @@ async function executeJob(cfg, job) {
     });
     log('Job succeeded', { id: job.id, browserId });
   } catch (error) {
-    const errMsg = (error instanceof Error ? error.message : String(error)).slice(0, 500);
+    const rawErr = error instanceof Error ? error.message : String(error);
+    const errMsg = rawErr.split('\nCall log:')[0].replace(/\s+/g, ' ').trim().slice(0, 260);
     log('Job failed', { id: job.id, browserId, error: errMsg });
     try {
       await apiPost(cfg, '/api/unban/worker/complete', {

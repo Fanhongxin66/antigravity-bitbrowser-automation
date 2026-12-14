@@ -72,8 +72,17 @@ async function clickNamedButton(page, patterns, timeoutMs) {
   if (!button) {
     return false;
   }
-  await button.click();
-  return true;
+  try {
+    await button.click({ timeout: 5_000 });
+    return true;
+  } catch {
+    try {
+      await button.click({ force: true, timeout: 3_000 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
 }
 
 async function waitForTransition(page, predicate, timeoutMs) {
@@ -88,13 +97,17 @@ async function waitForTransition(page, predicate, timeoutMs) {
 }
 
 export async function looksLikeGoogleLogin(page) {
+  const rawUrl = page.url() || '';
+  if (!rawUrl || rawUrl === 'about:blank' || !/^https?:\/\//i.test(rawUrl)) {
+    return true;
+  }
   try {
-    const host = new URL(page.url()).hostname;
+    const host = new URL(rawUrl).hostname;
     if (host === 'accounts.google.com' || host.endsWith('.accounts.google.com')) {
       return true;
     }
   } catch {
-    // Continue with form-based detection for the local integration fixture.
+    return true;
   }
 
   const field = await firstVisible(
@@ -122,8 +135,17 @@ async function clickAuthenticatorOption(page, timeoutMs) {
   if (!option) {
     return false;
   }
-  await option.click();
-  return true;
+  try {
+    await option.click({ timeout: 5_000 });
+    return true;
+  } catch {
+    try {
+      await option.click({ force: true, timeout: 3_000 });
+      return true;
+    } catch {
+      return false;
+    }
+  }
 }
 
 export async function performGoogleLogin(page, credentials, timeoutMs) {
@@ -177,10 +199,11 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
     );
     if (emailField) {
       await emailField.fill(credentials.email);
-      if (!(await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], stepTimeout))) {
-        throw new Error('Google email was entered, but the Next button was not found');
+      const clicked = await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], 4_000);
+      if (!clicked) {
+        await emailField.press('Enter').catch(() => {});
       }
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(1_000);
       continue;
     }
 
@@ -195,10 +218,11 @@ export async function performGoogleLogin(page, credentials, timeoutMs) {
     );
     if (passwordField) {
       await passwordField.fill(credentials.password);
-      if (!(await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], stepTimeout))) {
-        throw new Error('Google password was entered, but the Next button was not found');
+      const clicked = await clickNamedButton(page, [/^Next$/i, /^下一步$/, /^繼續$/, /^继续$/], 4_000);
+      if (!clicked) {
+        await passwordField.press('Enter').catch(() => {});
       }
-      await page.waitForTimeout(800);
+      await page.waitForTimeout(1_000);
       continue;
     }
 
